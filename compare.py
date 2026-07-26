@@ -1,5 +1,6 @@
 import pandas as pd
 from parsers.memorial_hermann import parse_memorial_hermann
+from parsers.houston_methodist import parse_houston_methodist
 
 def compare_prices(hospitals, search_term):
     """Compare prices for a procedure across all hospitals."""
@@ -47,12 +48,14 @@ if __name__ == "__main__":
     print("Loading hospital data...\n")
     
     hospitals = {}
+    
     hospitals['Memorial Hermann TMC'] = parse_memorial_hermann(
         "741152597_memorial-hermann-texas-medical-center_standardcharges.csv"
     )
     
-    # After dinner: add Houston Methodist here
-    # hospitals['Houston Methodist'] = parse_houston_methodist("data/houston_methodist.json")
+    hospitals['Houston Methodist'] = parse_houston_methodist(
+        "74110155_the-methodist-hospital_standardcharges.json"
+    )
     
     print(f"\nLoaded {len(hospitals)} hospital(s)\n")
     
