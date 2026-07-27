@@ -2,7 +2,7 @@ import pandas as pd
 from parsers.memorial_hermann import parse_memorial_hermann
 from parsers.houston_methodist import parse_houston_methodist
 from parsers.texas_childrens import parse_texas_childrens
-
+from parsers.hca_houston import parse_hca_houston
 
 def compare_prices(hospitals, search_term):
     """Compare prices for a procedure across all hospitals."""
@@ -65,6 +65,10 @@ if __name__ == "__main__":
 
     hospitals["Texas Children's"] = parse_texas_childrens(
         "741100555_texas-childrens-hospital-the-woodlands_standardcharges.csv"
+    )
+    
+    hospitals['HCA Houston Cypress'] = parse_hca_houston(
+        "62-1619857_HCA-Houston-Healthcare-North-Cypress_standardcharges.json"
     )
     
     print(f"\nLoaded {len(hospitals)} hospital(s)\n")
