@@ -57,6 +57,10 @@ if __name__ == "__main__":
         "74110155_the-methodist-hospital_standardcharges.json"
     )
     
+    hospitals['Houston Methodist Cypress'] = parse_houston_methodist(
+        "760545192_houston-methodist-cypress-hospital_standardcharges.json"
+    )
+    
     print(f"\nLoaded {len(hospitals)} hospital(s)\n")
     
     compare_prices(hospitals, "MRI.*CHEST.*WO")
