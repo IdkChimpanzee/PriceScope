@@ -1,94 +1,204 @@
 import json
 import pandas as pd
+import time
+from parsers.base_parser import HospitalParser
 
-def parse_hca_houston(filepath):
-    """Parse HCA Houston Healthcare JSON into standard PriceScope format."""
+
+class HCAHoustonParser(HospitalParser):
+    """
+    Parser for HCA Houston Healthcare JSON files.
     
-    print("Loading HCA Houston JSON (large file - this will take a few minutes)...")
+    Key difference from Houston Methodist:
+        HCA nests payer info INSIDE each standard_charge entry
+        (payers_information), while Houston Methodist puts payer_name
+        directly in each standard_charge. This requires a different
+        flattening approach.
     
-    with open(filepath, 'r', encoding='utf-8-sig') as f:
-        data = json.load(f)
+    Memory management:
+        HCA files are very large (516 MB, 219K procedures). Full
+        flattening produces 2.88M rows which causes MemoryError.
+        This parser limits payer data to MAX_PAYERS_PER_CHARGE per
+        charge to reduce memory while keeping all cash/self-pay prices.
     
-    hospital_name = data.get('hospital_name', 'HCA Houston Healthcare')
-    items = data.get('standard_charge_information', [])
+    Call by Reference:
+        _build_row() creates a new dictionary each time (call by value).
+        The returned DataFrame is the original object (call by reference).
+    """
     
-    print(f"Found {len(items):,} procedures. Extracting pricing data...")
+    MAX_PAYERS_PER_CHARGE: int = 3
     
-    rows = []
+    def __init__(self) -> None:
+        """Initialize with HCA Houston hospital info."""
+        super().__init__(
+            hospital_name="HCA Houston Healthcare",
+            hospital_source="hca_houston"
+        )
     
-    for item in items:
-        description = item.get('description', '')
+    def parse(self, filepath: str) -> pd.DataFrame:
+        """
+        Parse HCA Houston JSON into standard PriceScope format.
         
-        codes = item.get('code_information', [])
-        code_1 = codes[0].get('code', '') if codes else ''
-        code_1_type = codes[0].get('type', '') if codes else ''
+        Handles double-nested structure where payer info is inside
+        payers_information within each standard_charge.
         
-        charges = item.get('standard_charges', [])
-        
-        for charge in charges:
-            gross = charge.get('gross_charge')
-            cash = charge.get('discounted_cash')
-            setting = charge.get('setting', '')
-            minimum = charge.get('minimum')
-            maximum = charge.get('maximum')
+        Args:
+            filepath: Path to the HCA Houston JSON file
             
-            # Cash/self-pay row (no payer)
-            if gross or cash:
-                row = {
-                    'description': description,
-                    'code|1': code_1,
-                    'code|1|type': code_1_type,
-                    'standard_charge|gross': gross,
-                    'standard_charge|discounted_cash': cash,
-                    'standard_charge|negotiated_dollar': None,
-                    'payer_name': None,
-                    'plan_name': None,
-                    'billing_class': charge.get('billing_class', ''),
-                    'setting': setting,
-                    'standard_charge|min': minimum,
-                    'standard_charge|max': maximum,
-                }
-                rows.append(row)
+        Returns:
+            DataFrame with standardized pricing columns
+        """
+        print(f"Loading HCA Houston JSON (large file - this will take a few minutes)...")
+        start_time: float = time.time()
+        
+        with open(filepath, 'r', encoding='utf-8-sig') as f:
+            data: dict = json.load(f)
+        
+        file_hospital_name: str = data.get('hospital_name', self.hospital_name)
+        self.hospital_name = file_hospital_name
+        
+        items: list = data.get('standard_charge_information', [])
+        print(f"Found {len(items):,} procedures. Extracting pricing data...")
+        
+        rows: list = self._flatten_items(items)
+        
+        df: pd.DataFrame = pd.DataFrame(rows)
+        df = self.clean_prices(df)
+        df = self.add_hospital_info(df)
+        
+        self.load_time = time.time() - start_time
+        self.report_stats(df)
+        
+        return df
+    
+    def _flatten_items(self, items: list) -> list:
+        """
+        Flatten double-nested JSON into a list of dictionaries.
+        
+        For each procedure:
+            1. Extract cash/self-pay prices (always kept)
+            2. Extract payer-specific prices (limited to
+               MAX_PAYERS_PER_CHARGE to prevent MemoryError)
+        
+        Args:
+            items: List of procedure dictionaries from the JSON
             
-            # Keep only top payers to save memory
-            payers = charge.get('payers_information', [])
-            for payer in payers[:3]:  # Limit to first 3 payers per charge
-                row = {
-                    'description': description,
-                    'code|1': code_1,
-                    'code|1|type': code_1_type,
-                    'standard_charge|gross': gross,
-                    'standard_charge|discounted_cash': cash,
-                    'standard_charge|negotiated_dollar': payer.get('standard_charge_dollar'),
-                    'payer_name': payer.get('payer_name'),
-                    'plan_name': payer.get('plan_name'),
-                    'billing_class': charge.get('billing_class', ''),
-                    'setting': setting,
-                    'standard_charge|min': minimum,
-                    'standard_charge|max': maximum,
-                }
-                rows.append(row)
+        Returns:
+            List of flat dictionaries ready for pd.DataFrame()
+        """
+        rows: list = []
+        
+        for item in items:
+            description: str = item.get('description', '')
+            
+            codes: list = item.get('code_information', [])
+            code_1: str = codes[0].get('code', '') if codes else ''
+            code_1_type: str = codes[0].get('type', '') if codes else ''
+            
+            charges: list = item.get('standard_charges', [])
+            
+            for charge in charges:
+                gross: float = charge.get('gross_charge')
+                cash: float = charge.get('discounted_cash')
+                setting: str = charge.get('setting', '')
+                minimum: float = charge.get('minimum')
+                maximum: float = charge.get('maximum')
+                billing_class: str = charge.get('billing_class', '')
+                
+                if gross or cash:
+                    row: dict = self._build_row(
+                        description, code_1, code_1_type,
+                        gross, cash, None, None, None,
+                        billing_class, setting, minimum, maximum
+                    )
+                    rows.append(row)
+                
+                payers: list = charge.get('payers_information', [])
+                for payer in payers[:self.MAX_PAYERS_PER_CHARGE]:
+                    row: dict = self._build_row(
+                        description, code_1, code_1_type,
+                        gross, cash,
+                        payer.get('standard_charge_dollar'),
+                        payer.get('payer_name'),
+                        payer.get('plan_name'),
+                        billing_class, setting, minimum, maximum
+                    )
+                    rows.append(row)
+        
+        return rows
     
-    df = pd.DataFrame(rows)
+    def _build_row(
+        self,
+        description: str,
+        code_1: str,
+        code_1_type: str,
+        gross: float,
+        cash: float,
+        negotiated: float,
+        payer_name: str,
+        plan_name: str,
+        billing_class: str,
+        setting: str,
+        minimum: float,
+        maximum: float
+    ) -> dict:
+        """
+        Build a single standardized row dictionary.
+        
+        Creates a new dictionary each time (call by value behavior)
+        to prevent reference issues where multiple rows point to
+        the same dictionary object.
+        
+        Args:
+            description: Procedure name
+            code_1: Primary procedure code
+            code_1_type: Code type (CPT, HCPCS, etc.)
+            gross: Gross/list charge
+            cash: Discounted cash price
+            negotiated: Negotiated payer rate
+            payer_name: Insurance company name
+            plan_name: Insurance plan name
+            billing_class: Professional or facility
+            setting: Inpatient or outpatient
+            minimum: Minimum charge
+            maximum: Maximum charge
+            
+        Returns:
+            New dictionary with standardized column names
+        """
+        return {
+            'description': description,
+            'code|1': code_1,
+            'code|1|type': code_1_type,
+            'standard_charge|gross': gross,
+            'standard_charge|discounted_cash': cash,
+            'standard_charge|negotiated_dollar': negotiated,
+            'payer_name': payer_name,
+            'plan_name': plan_name,
+            'billing_class': billing_class,
+            'setting': setting,
+            'standard_charge|min': minimum,
+            'standard_charge|max': maximum,
+        }
+
+
+def parse_hca_houston(filepath: str) -> pd.DataFrame:
+    """
+    Convenience function for backward compatibility with compare.py.
     
-    price_cols = ['standard_charge|gross', 'standard_charge|discounted_cash',
-                  'standard_charge|negotiated_dollar', 'standard_charge|min',
-                  'standard_charge|max']
-    for col in price_cols:
-        if col in df.columns:
-            df[col] = pd.to_numeric(df[col], errors='coerce')
-    
-    df['hospital_name'] = hospital_name
-    df['hospital_source'] = 'hca_houston'
-    
-    print(f"Loaded {len(df):,} rows from {hospital_name}")
-    print(f"Unique procedures: {df['description'].nunique():,}")
-    
-    return df
+    Args:
+        filepath: Path to the HCA Houston JSON file
+        
+    Returns:
+        DataFrame with standardized pricing columns
+    """
+    parser: HCAHoustonParser = HCAHoustonParser()
+    return parser.parse(filepath)
+
 
 if __name__ == "__main__":
     import os
     json_files = [f for f in os.listdir("..") if 'hca' in f.lower() and f.endswith('.json')]
     if json_files:
         df = parse_hca_houston("../" + json_files[0])
+        print("Sample data:")
         print(df[['description', 'standard_charge|gross', 'standard_charge|discounted_cash']].head(10))
