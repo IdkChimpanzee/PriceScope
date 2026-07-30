@@ -24,18 +24,19 @@ class HoustonMethodistParser(HospitalParser):
         The returned DataFrame is the original object (call by reference).
     """
     
-    def __init__(self, hospital_name: str = "Houston Methodist") -> None:
+    def __init__(self, hospital_name: str = "Houston Methodist", hospital_source: str = "houston_methodist") -> None:
         """
         Initialize with hospital info.
         
         Args:
             hospital_name: Display name (varies by campus)
+            hospital_source: Unique identifier (varies by campus)
         """
         super().__init__(
             hospital_name=hospital_name,
-            hospital_source="houston_methodist"
+            hospital_source=hospital_source
         )
-    
+        
     def parse(self, filepath: str) -> pd.DataFrame:
         """
         Parse Houston Methodist JSON into standard PriceScope format.
