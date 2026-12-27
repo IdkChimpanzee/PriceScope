@@ -1,21 +1,25 @@
 """
-PriceScope v0.3 — Hospital Price Transparency Engine for Greater Houston
+PriceScope v0.4 — Hospital Price Transparency Engine for Greater Houston
 Web application for comparing hospital procedure prices.
 
 Author: Soupayan
 License: MIT
 """
 
-import sqlite3
+import psycopg2
+import psycopg2.extras
 import streamlit as st
 import pandas as pd
 import altair as alt
+import os
 
 # ---------------------------------------------------------------------------
 # Config
 # ---------------------------------------------------------------------------
-DB_PATH = "pricescope.db"
-VERSION = "v0.3"
+VERSION = "v0.4"
+
+# Database connection — uses environment variable or falls back to local SQLite
+DATABASE_URL = os.environ.get("DATABASE_URL", "")
 
 st.set_page_config(
     page_title="PriceScope",
@@ -90,9 +94,19 @@ def get_hospital_color_scale(hospital_names):
 
 @st.experimental_singleton
 def get_connection():
-    """Create a shared read-only database connection."""
-    conn = sqlite3.connect(DB_PATH, check_same_thread=False)
-    conn.row_factory = sqlite3.Row
+    """Create a shared database connection (PostgreSQL via Supabase)."""
+    if DATABASE_URL:
+        conn = psycopg2.connect(DATABASE_URL)
+    else:
+        # Fallback: connect using individual parameters (for local dev)
+        conn = psycopg2.connect(
+            host=os.environ.get("PG_HOST", "aws-0-ca-central-1.pooler.supabase.com"),
+            port=int(os.environ.get("PG_PORT", "6543")),
+            dbname=os.environ.get("PG_DB", "postgres"),
+            user=os.environ.get("PG_USER", "postgres.bebuvtwjhccxusxmrbaa"),
+            password=os.environ.get("PG_PASS", ""),
+        )
+    conn.autocommit = True
     return conn
 
 
@@ -106,7 +120,7 @@ def get_payer_list():
         FROM prices
         WHERE payer_name IS NOT NULL AND payer_name != ''
         GROUP BY payer_name
-        HAVING cnt >= 1000
+        HAVING COUNT(*) >= 1000
         ORDER BY payer_name ASC
     """)
     return [row[0] for row in cursor.fetchall()]
@@ -133,40 +147,31 @@ def build_search_clause(query):
     # Check for quoted exact phrase: "MRI brain"
     if query.startswith('"') and query.endswith('"') and len(query) > 2:
         phrase = query[1:-1]
-        return "description LIKE ?", [f"%{phrase}%"]
+        return "description ILIKE %s", [f"%{phrase}%"]
 
     # Check for OR operator: MRI OR CT
     if " OR " in query.upper():
         parts = [p.strip() for p in query.upper().split(" OR ") if p.strip()]
         if parts:
-            or_clauses = ["description LIKE ?" for _ in parts]
+            or_clauses = ["description ILIKE %s" for _ in parts]
             params = [f"%{p}%" for p in parts]
             return "(" + " OR ".join(or_clauses) + ")", params
 
     # Default: AND matching — all words must appear
     words = query.split()
-    and_clauses = ["description LIKE ?" for _ in words]
+    and_clauses = ["description ILIKE %s" for _ in words]
     params = [f"%{w}%" for w in words]
     return " AND ".join(and_clauses), params
 
 
 def search_procedures(query, payer=None, limit=200):
-    """Search prices by procedure description.
-
-    Args:
-        query: Search term (supports AND, OR, and quoted phrases).
-        payer: Optional payer name to filter by.
-        limit: Max rows to return.
-
-    Returns:
-        DataFrame with matching price rows.
-    """
+    """Search prices by procedure description."""
     conn = get_connection()
     where_sql, params = build_search_clause(query)
 
     payer_clause = ""
     if payer and payer != "All Insurance Plans":
-        payer_clause = " AND payer_name = ?"
+        payer_clause = " AND payer_name = %s"
         params.append(payer)
 
     sql = f"""
@@ -177,17 +182,17 @@ def search_procedures(query, payer=None, limit=200):
             code_1_type,
             billing_class,
             setting,
-            ROUND(gross_charge, 0) as gross_charge,
-            ROUND(discounted_cash, 0) as discounted_cash,
-            ROUND(negotiated_dollar, 0) as negotiated_dollar,
+            ROUND(gross_charge::numeric, 0) as gross_charge,
+            ROUND(discounted_cash::numeric, 0) as discounted_cash,
+            ROUND(negotiated_dollar::numeric, 0) as negotiated_dollar,
             payer_name,
             plan_name,
-            ROUND(min_charge, 0) as min_charge,
-            ROUND(max_charge, 0) as max_charge
+            ROUND(min_charge::numeric, 0) as min_charge,
+            ROUND(max_charge::numeric, 0) as max_charge
         FROM prices
         WHERE {where_sql}{payer_clause}
         ORDER BY COALESCE(negotiated_dollar, gross_charge) DESC
-        LIMIT ?
+        LIMIT %s
     """
     params.append(limit)
     df = pd.read_sql_query(sql, conn, params=params)
@@ -204,9 +209,9 @@ def get_hospital_summary():
             hospital_source,
             COUNT(*) as total_rows,
             COUNT(DISTINCT description) as unique_procedures,
-            ROUND(AVG(gross_charge), 0) as avg_gross_charge,
-            ROUND(MIN(gross_charge), 0) as min_gross_charge,
-            ROUND(MAX(gross_charge), 0) as max_gross_charge
+            ROUND(AVG(gross_charge)::numeric, 0) as avg_gross_charge,
+            ROUND(MIN(gross_charge)::numeric, 0) as min_gross_charge,
+            ROUND(MAX(gross_charge)::numeric, 0) as max_gross_charge
         FROM prices
         WHERE gross_charge > 0
         GROUP BY hospital_source
@@ -218,27 +223,14 @@ def get_hospital_summary():
 
 
 def get_comparison(query, payer=None):
-    """Get min price per hospital for a procedure search.
-
-    When a payer is selected, uses negotiated_dollar as the price column
-    because payer-specific rows store the negotiated rate there, not in
-    gross_charge. When no payer is selected, uses gross_charge.
-
-    Args:
-        query: Procedure search term.
-        payer: Optional payer name filter.
-
-    Returns:
-        DataFrame with one row per hospital, sorted by price.
-    """
+    """Get min price per hospital for a procedure search."""
     conn = get_connection()
     where_sql, params = build_search_clause(query)
 
     payer_clause = ""
     if payer and payer != "All Insurance Plans":
-        payer_clause = " AND payer_name = ?"
+        payer_clause = " AND payer_name = %s"
         params.append(payer)
-        # Payer rows store price in negotiated_dollar, not gross_charge
         price_col = "negotiated_dollar"
     else:
         price_col = "gross_charge"
@@ -247,15 +239,15 @@ def get_comparison(query, payer=None):
         SELECT
             hospital_source,
             description,
-            ROUND(MIN({price_col}), 0) as lowest_gross,
-            ROUND(MAX({price_col}), 0) as highest_gross,
-            ROUND(MIN(discounted_cash), 0) as lowest_cash,
-            ROUND(MIN(negotiated_dollar), 0) as lowest_negotiated,
-            ROUND(MAX(negotiated_dollar), 0) as highest_negotiated,
+            ROUND(MIN({price_col})::numeric, 0) as lowest_gross,
+            ROUND(MAX({price_col})::numeric, 0) as highest_gross,
+            ROUND(MIN(discounted_cash)::numeric, 0) as lowest_cash,
+            ROUND(MIN(negotiated_dollar)::numeric, 0) as lowest_negotiated,
+            ROUND(MAX(negotiated_dollar)::numeric, 0) as highest_negotiated,
             COUNT(*) as matching_rows
         FROM prices
         WHERE {where_sql} AND {price_col} > 0{payer_clause}
-        GROUP BY hospital_source
+        GROUP BY hospital_source, description
         ORDER BY lowest_gross ASC
     """
     df = pd.read_sql_query(sql, conn, params=params)
@@ -362,7 +354,6 @@ if page == "Search & Compare":
         comparison = get_comparison(query, selected_payer)
 
         if comparison.empty:
-            # --- Friendly no-results message ---
             st.markdown("---")
             st.markdown("### No results found")
             st.markdown(
@@ -382,12 +373,11 @@ if page == "Search & Compare":
             lowest = comparison["lowest_gross"].min()
             highest = comparison["highest_gross"].max()
 
-            if lowest > 0:
+            if lowest and lowest > 0:
                 spread = highest / lowest
             else:
                 spread = 0
 
-            # Determine label based on filter
             if selected_payer != "All Insurance Plans":
                 price_label_low = "Lowest Negotiated"
                 price_label_high = "Highest Negotiated"
@@ -405,7 +395,6 @@ if page == "Search & Compare":
             col2.metric(price_label_high, f"${highest:,.0f}")
             col3.metric("Price Spread", f"{spread:.1f}x")
 
-            # Show active insurance filter
             if selected_payer != "All Insurance Plans":
                 st.info(f"Showing **{selected_payer}** negotiated rates. These are what {selected_payer} has agreed to pay each hospital.")
 
@@ -518,7 +507,6 @@ elif page == "Hospital Overview":
     if summary.empty:
         st.error("No hospital data found. Run load_database.py first.")
     else:
-        # --- Metrics row ---
         total_records = summary["total_rows"].sum()
         total_procedures = summary["unique_procedures"].sum()
         num_hospitals = len(summary)
@@ -530,11 +518,9 @@ elif page == "Hospital Overview":
 
         st.markdown("---")
 
-        # --- Hospital color scale ---
         all_hospitals = summary["hospital_source"].tolist()
         color_scale = get_hospital_color_scale(all_hospitals)
 
-        # --- Records per hospital chart ---
         st.markdown("### Records per Hospital")
 
         row_chart_df = summary[["hospital_source", "total_rows"]].copy()
@@ -559,7 +545,6 @@ elif page == "Hospital Overview":
 
         st.markdown("---")
 
-        # --- Avg gross charge chart ---
         st.markdown("### Average Gross Charge by Hospital")
 
         avg_chart_df = summary[["hospital_source", "avg_gross_charge"]].copy()
@@ -584,7 +569,6 @@ elif page == "Hospital Overview":
 
         st.markdown("---")
 
-        # --- Full data table ---
         st.markdown("### All Hospital Data")
         display_summary = summary.rename(columns={
             "hospital_source": "Hospital",
@@ -680,7 +664,7 @@ elif page == "About":
         st.markdown(
             "- **Python** — data processing & backend\n"
             "- **pandas** — data manipulation\n"
-            "- **SQLite** — database engine"
+            "- **PostgreSQL** — cloud database (Supabase)"
         )
     with col2:
         st.markdown(
