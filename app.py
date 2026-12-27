@@ -92,7 +92,7 @@ def get_hospital_color_scale(hospital_names):
 # Database helpers
 # ---------------------------------------------------------------------------
 
-@st.experimental_singleton
+@st.cache_resource
 def get_connection():
     """Create a shared database connection (PostgreSQL via Supabase)."""
     if DATABASE_URL:
@@ -110,7 +110,7 @@ def get_connection():
     return conn
 
 
-@st.experimental_singleton
+@st.cache_resource
 def get_payer_list():
     """Return a sorted list of distinct payer names with at least 1000 records."""
     conn = get_connection()
