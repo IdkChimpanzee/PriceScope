@@ -1,9 +1,9 @@
 """
-PriceScope v0.4 — Hospital Price Transparency Engine for Greater Houston
+PriceScope v0.5 — Hospital Price Transparency Engine for Greater Houston
 Web application for comparing hospital procedure prices.
+Now with fuzzy search powered by rapidfuzz.
 
 Author: Soupayan
-License: MIT
 """
 
 import psycopg2
@@ -12,11 +12,16 @@ import streamlit as st
 import pandas as pd
 import altair as alt
 import os
+from rapidfuzz import process, fuzz
+
+# Compatibility: old Streamlit uses experimental_singleton, new uses cache_resource
+if not hasattr(st, "cache_resource"):
+    st.cache_resource = st.experimental_singleton
 
 # ---------------------------------------------------------------------------
 # Config
 # ---------------------------------------------------------------------------
-VERSION = "v0.4"
+VERSION = "v0.5"
 
 # Database connection — uses environment variable or falls back to local SQLite
 DATABASE_URL = os.environ.get("DATABASE_URL", "")
@@ -126,16 +131,62 @@ def get_payer_list():
     return [row[0] for row in cursor.fetchall()]
 
 
-def build_search_clause(query):
+@st.cache_resource
+def load_descriptions():
+    """Load all unique procedure descriptions for fuzzy matching.
+
+    Cached at startup so fuzzy search is fast on every query.
+    With ~101K descriptions, this uses about 20-30 MB of memory.
+    """
+    conn = get_connection()
+    cursor = conn.cursor()
+    cursor.execute("""
+        SELECT DISTINCT description
+        FROM prices
+        WHERE description IS NOT NULL AND description != ''
+    """)
+    return [row[0] for row in cursor.fetchall()]
+
+
+def fuzzy_match(query, limit=30, threshold=55):
+    """Find closest matching procedure descriptions using fuzzy matching.
+
+    Uses rapidfuzz's WRatio scorer which handles:
+    - Different word orders: 'brain MRI' matches 'MRI BRAIN'
+    - Partial matches: 'brain scan' matches 'MRI BRAIN WITHOUT CONTRAST'
+    - Abbreviations: 'xray' partially matches 'X-RAY'
+
+    Args:
+        query: User's search string.
+        limit: Max number of fuzzy matches to return.
+        threshold: Minimum similarity score (0-100) to include.
+
+    Returns:
+        List of (description, score) tuples, sorted by score descending.
+    """
+    descriptions = load_descriptions()
+    results = process.extract(
+        query.upper(),
+        descriptions,
+        scorer=fuzz.WRatio,
+        limit=limit,
+        score_cutoff=threshold,
+    )
+    return [(match[0], match[1]) for match in results]
+
+
+def build_search_clause(query, use_fuzzy=False):
     """Build a flexible WHERE clause from a search query.
 
     Supports:
+    - Fuzzy mode: uses rapidfuzz to find similar descriptions
     - Multiple words: 'MRI brain' matches descriptions containing BOTH words
     - Quoted phrases: '"MRI brain"' matches the exact phrase
     - OR operator: 'MRI OR CT' matches descriptions containing EITHER word
 
     Args:
         query: Raw search string from the user.
+        use_fuzzy: If True, use fuzzy matching instead of SQL LIKE.
 
     Returns:
         Tuple of (where_sql, params_list) for use in a SQL query.
@@ -143,6 +194,17 @@ def build_search_clause(query):
     query = query.strip()
     if not query:
         return "1=0", []
+
+    # Fuzzy search mode
+    if use_fuzzy:
+        matches = fuzzy_match(query)
+        if not matches:
+            return "1=0", []
+        descriptions = [m[0] for m in matches]
+        placeholders = ",".join(["%s"] * len(descriptions))
+        return f"description IN ({placeholders})", descriptions
+
+    # --- Exact search modes below ---
 
     # Check for quoted exact phrase: "MRI brain"
     if query.startswith('"') and query.endswith('"') and len(query) > 2:
@@ -164,10 +226,10 @@ def build_search_clause(query):
     return " AND ".join(and_clauses), params
 
 
-def search_procedures(query, payer=None, limit=200):
+def search_procedures(query, payer=None, limit=200, use_fuzzy=False):
     """Search prices by procedure description."""
     conn = get_connection()
-    where_sql, params = build_search_clause(query)
+    where_sql, params = build_search_clause(query, use_fuzzy=use_fuzzy)
 
     payer_clause = ""
     if payer and payer != "All Insurance Plans":
@@ -222,10 +284,10 @@ def get_hospital_summary():
     return df
 
 
-def get_comparison(query, payer=None):
+def get_comparison(query, payer=None, use_fuzzy=False):
     """Get min price per hospital for a procedure search."""
     conn = get_connection()
-    where_sql, params = build_search_clause(query)
+    where_sql, params = build_search_clause(query, use_fuzzy=use_fuzzy)
 
     payer_clause = ""
     if payer and payer != "All Insurance Plans":
@@ -322,6 +384,14 @@ if page == "Search & Compare":
             payer_options,
         )
 
+    # Fuzzy search toggle
+    use_fuzzy = st.checkbox(
+        "Smart Search (fuzzy matching)",
+        value=True,
+        help="Finds results even with typos or different wording. "
+             "Turn off for exact keyword matching.",
+    )
+
     # --- Search tips ---
     if not query.strip():
         st.markdown("---")
@@ -329,9 +399,9 @@ if page == "Search & Compare":
 
         tip_col1, tip_col2, tip_col3 = st.columns(3)
         with tip_col1:
-            st.markdown("**Basic search**")
-            st.code("MRI brain")
-            st.caption("Finds descriptions with both words")
+            st.markdown("**Smart search**")
+            st.code("brain scan")
+            st.caption("Finds MRI Brain, CT Brain, etc.")
         with tip_col2:
             st.markdown("**Either/or search**")
             st.code("MRI OR CT")
@@ -351,7 +421,7 @@ if page == "Search & Compare":
         col5.code("C-section")
 
     elif query.strip():
-        comparison = get_comparison(query, selected_payer)
+        comparison = get_comparison(query, selected_payer, use_fuzzy=use_fuzzy)
 
         if comparison.empty:
             st.markdown("---")
@@ -368,6 +438,16 @@ if page == "Search & Compare":
                 "- Using OR to broaden (e.g. **MRI OR CT**)\n"
                 "- Switching the insurance filter to **All Insurance Plans**"
             )
+
+            # Show fuzzy suggestions if exact search failed
+            if not use_fuzzy:
+                fuzzy_suggestions = fuzzy_match(query, limit=5, threshold=50)
+                if fuzzy_suggestions:
+                    st.markdown("---")
+                    st.markdown("### Did you mean:")
+                    for desc, score in fuzzy_suggestions:
+                        st.markdown(f"- {desc} *({score:.0f}% match)*")
+                    st.caption("Turn on **Smart Search** above to search with fuzzy matching.")
         else:
             # --- Headline metrics ---
             lowest = comparison["lowest_gross"].min()
@@ -397,6 +477,13 @@ if page == "Search & Compare":
 
             if selected_payer != "All Insurance Plans":
                 st.info(f"Showing **{selected_payer}** negotiated rates. These are what {selected_payer} has agreed to pay each hospital.")
+
+            # Show fuzzy match info
+            if use_fuzzy:
+                matches = fuzzy_match(query, limit=5)
+                if matches:
+                    top_matches = [f"{m[0]} ({m[1]:.0f}%)" for m in matches[:3]]
+                    st.caption(f"🔍 Smart Search matched: {', '.join(top_matches)}")
 
             st.markdown("---")
 
@@ -490,7 +577,7 @@ if page == "Search & Compare":
 
             # --- Full results expander ---
             with st.expander("View all matching rows"):
-                full_results = search_procedures(query, selected_payer)
+                full_results = search_procedures(query, selected_payer, use_fuzzy=use_fuzzy)
                 st.dataframe(full_results)
                 st.caption("Showing up to 200 rows.")
 
