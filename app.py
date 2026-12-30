@@ -1,5 +1,5 @@
 """
-PriceScope v0.5 — Hospital Price Transparency Engine for Greater Houston
+PriceScope v0.6 — Hospital Price Transparency Engine for Greater Houston
 Web application for comparing hospital procedure prices.
 Now with fuzzy search powered by rapidfuzz.
 
@@ -21,7 +21,7 @@ if not hasattr(st, "cache_resource"):
 # ---------------------------------------------------------------------------
 # Config
 # ---------------------------------------------------------------------------
-VERSION = "v0.5"
+VERSION = "v0.6"
 
 # Database connection — uses environment variable or falls back to local SQLite
 DATABASE_URL = os.environ.get("DATABASE_URL", "")
@@ -61,6 +61,9 @@ HOSPITAL_DISPLAY_NAMES = {
     "memorial_hermann": "Memorial Hermann",
     "houston_methodist_main": "Houston Methodist (Main)",
     "houston_methodist_cypress": "Houston Methodist (Cypress)",
+    "houston_methodist_woodlands": "Houston Methodist Woodlands",
+    "houston_methodist_sugarland": "Houston Methodist Sugarland",
+    "houston_methodist_clearlake": "Houston Methodist Clearlake",
     "texas_childrens": "Texas Children's",
     "hca_houston": "HCA Houston Healthcare",
 }
@@ -69,6 +72,9 @@ HOSPITAL_COLORS = {
     "Memorial Hermann": "#2563eb",
     "Houston Methodist (Main)": "#059669",
     "Houston Methodist (Cypress)": "#0d9488",
+    "Houston Methodist Woodlands": "#14b8a6",
+    "Houston Methodist Sugarland": "#10b981",
+    "Houston Methodist Clearlake": "#06b6d4",
     "Texas Children's": "#d97706",
     "HCA Houston Healthcare": "#dc2626",
 }
@@ -350,11 +356,11 @@ st.sidebar.markdown(f"**{get_total_rows():,}** price records")
 st.sidebar.markdown(f"**{get_hospital_count()}** hospitals")
 st.sidebar.markdown("---")
 st.sidebar.caption("Hospitals")
-st.sidebar.caption("🔵 Memorial Hermann")
-st.sidebar.caption("🟢 Houston Methodist (Main)")
-st.sidebar.caption("🟢 Houston Methodist (Cypress)")
-st.sidebar.caption("🟠 Texas Children's")
-st.sidebar.caption("🔴 HCA Houston Healthcare")
+for _hname, _hcolor in HOSPITAL_COLORS.items():
+    st.sidebar.markdown(
+        f"<span style='color: {_hcolor};'>&#9679;</span> {_hname}",
+        unsafe_allow_html=True,
+    )
 st.sidebar.markdown("---")
 st.sidebar.caption(f"PriceScope {VERSION} · Built by Soupayan")
 
@@ -712,7 +718,7 @@ elif page == "About":
     with feat_col1:
         st.markdown(
             "**Price Comparison**\n\n"
-            "Compare procedure prices across 5 Houston hospitals with "
+            "Compare procedure prices across 8 Houston hospitals with "
             "color-coded charts and detailed breakdowns."
         )
     with feat_col2:
