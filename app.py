@@ -1,5 +1,5 @@
 """
-PriceScope v0.7 — Hospital Price Transparency Engine for Greater Houston
+PriceScope v0.8 — Hospital Price Transparency Engine for Greater Houston
 Web application for comparing hospital procedure prices.
 Now with fuzzy search powered by rapidfuzz.
 
@@ -21,7 +21,7 @@ if not hasattr(st, "cache_resource"):
 # ---------------------------------------------------------------------------
 # Config
 # ---------------------------------------------------------------------------
-VERSION = "v0.7"
+VERSION = "v0.8"
 
 # Database connection — uses environment variable or falls back to local SQLite
 DATABASE_URL = os.environ.get("DATABASE_URL", "")
@@ -67,6 +67,7 @@ HOSPITAL_DISPLAY_NAMES = {
     "texas_childrens": "Texas Children's",
     "hca_houston": "HCA Houston Healthcare",
     "ben_taub": "Ben Taub (Harris Health)",
+    "baylor_stlukes": "Baylor St. Luke's",
 }
 
 HOSPITAL_COLORS = {
@@ -79,6 +80,7 @@ HOSPITAL_COLORS = {
     "Texas Children's": "#d97706",
     "HCA Houston Healthcare": "#dc2626",
     "Ben Taub (Harris Health)": "#7c3aed",
+    "Baylor St. Luke's": "#e11d48",
 }
 
 DEFAULT_COLOR = "#6b7280"
@@ -720,7 +722,7 @@ elif page == "About":
     with feat_col1:
         st.markdown(
             "**Price Comparison**\n\n"
-            "Compare procedure prices across 9 Houston hospitals with "
+            "Compare procedure prices across 10 Houston hospitals with "
             "color-coded charts and detailed breakdowns."
         )
     with feat_col2:
